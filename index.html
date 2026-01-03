@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AR Experience</title>
+    <script src="https://aframe.io/releases/1.4.2/aframe.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/mind-ar@1.2.2/dist/mindar-image-aframe.prod.js"></script>
+    <style>
+        body { margin: 0; overflow: hidden; background: black; }
+        #overlay { position: fixed; inset: 0; z-index: 999; background: black; display: flex; align-items: center; justify-content: center; flex-direction: column; }
+        #btn { padding: 15px 40px; border: 2px solid #00ff7f; color: #00ff7f; background: transparent; font-family: monospace; font-weight: bold; cursor: pointer; text-transform: uppercase; letter-spacing: 2px; transition: 0.3s; }
+        #btn:hover { background: #00ff7f; color: black; box-shadow: 0 0 20px #00ff7f; }
+        #gyro-status { margin-top: 15px; font-family: monospace; font-size: 10px; color: #666; text-transform: uppercase; letter-spacing: 1px; }
+        #gyro-status.active { color: #00ff7f; }
+    </style>
+</head>
+<body>
+    <div id="overlay">
+        <button id="btn">INITIALIZE</button>
+        <div id="gyro-status">• Detecting sensors...</div>
+    </div>
+
+    <a-scene mindar-image="imageTargetSrc: ./targets.mind; uiScanning: no; filterMinCF: 0.00001; filterBeta: 10; missTolerance: 3; warmupTolerance: 2; maxTrack: 1;" 
+             color-space="sRGB" renderer="colorManagement: true, physicallyCorrectLights; antialias: true; precision: high;" 
+             vr-mode-ui="enabled: false" device-orientation-permission-ui="enabled: false">
+        
+        <a-assets>
+            <video id="vid" src="./video.mp4" loop="true" playsinline muted crossorigin="anonymous"></video>
+        </a-assets>
+
+        <a-camera position="0 0 0" look-controls="enabled: false" gyroscope-stabilizer></a-camera>
+
+        <a-entity mindar-image-target="targetIndex: 0" id="target-ref"></a-entity>
+
+        <a-entity id="ar-container">
+             <a-plane color="black" position="0 0 -0.01" height="1" width="1" scale="1.06 1.06 1.06" opacity="0.9"></a-plane>
+             <a-video src="#vid" position="0 0 0" height="1" width="1" scale="1.05 1.05 1.05"></a-video>
+             <a-entity id="curtains"></a-entity>
+        </a-entity>
+
+    </a-scene>
+
+    <script>
+        // === УНИВЕРСАЛЬНЫЙ ГИРОСКОП СТАБИЛИЗАТОР ===
+        AFRAME.registerComponent('gyroscope-stabilizer', {
+            init: function() {
+                this.alpha = 0;
+                this.beta = 0;
+                this.gamma = 0;
+                this.smoothAlpha = 0;
+                this.smoothBeta = 0;
+                this.smoothGamma = 0;
+                
+                const GYRO_SMOOTH = 0.1;
+                
+                const handleOrientation = (e) => {
+                    if (e.alpha !== null) {
+                        this.alpha = e.alpha;
+                        this.beta = e.beta;
+                        this.gamma = e.gamma;
+                        
+                        this.smoothAlpha += (this.alpha - this.smoothAlpha) * GYRO_SMOOTH;
+                        this.smoothBeta += (this.beta - this.smoothBeta) * GYRO_SMOOTH;
+                        this.smoothGamma += (this.gamma - this.smoothGamma) * GYRO_SMOOTH;
+                    }
+                };
+                
+                const handleMotion = (e) => {
+                    if (e.acceleration) {
+                        const accel = e.acceleration;
+                        if (accel.x !== null) {
+                            this.el.object3D.position.x -= accel.x * 0.00001;
+                            this.el.object3D.position.y += accel.y * 0.00001;
+                            this.el.object3D.position.z -= accel.z * 0.00001;
+                        }
+                    }
+                };
+                
+                const startGyro = () => {
+                    if (typeof DeviceOrientationEvent !== 'undefined' && 
+                        typeof DeviceOrientationEvent.requestPermission === 'function') {
+                        DeviceOrientationEvent.requestPermission()
+                            .then(response => {
+                                if (response === 'granted') {
+                                    window.addEventListener('deviceorientation', handleOrientation, true);
+                                    window.addEventListener('devicemotion', handleMotion, true);
+                                    console.log('✅ Gyroscope enabled (iOS)');
+                                }
+                            })
+                            .catch(err => console.warn('Gyro permission denied:', err));
+                    } 
+                    else if (window.DeviceOrientationEvent) {
+                        window.addEventListener('deviceorientation', handleOrientation, true);
+                        window.addEventListener('devicemotion', handleMotion, true);
+                        console.log('✅ Gyroscope enabled (Android/Other)');
+                    }
+                    else {
+                        console.log('ℹ️ No gyroscope available (Desktop mode)');
+                    }
+                };
+                
+                this.el.sceneEl.addEventListener('arReady', startGyro);
+            },
+            
+            tick: function() {
+                if (this.smoothAlpha || this.smoothBeta || this.smoothGamma) {
+                    const rotation = this.el.object3D.rotation;
+                    rotation.x += (this.smoothBeta - rotation.x * 100) * 0.0001;
+                    rotation.y += (this.smoothAlpha - rotation.y * 100) * 0.0001;
+                    rotation.z += (this.smoothGamma - rotation.z * 100) * 0.0001;
+                }
+            }
+        });
+
+        const targetRef = document.getElementById('target-ref');
+        const container = document.getElementById('ar-container');
+        const curtains = document.getElementById('curtains');
+        const vid = document.getElementById('vid');
+        const btn = document.getElementById('btn');
+        const gyroStatus = document.getElementById('gyro-status');
+        const scene = document.querySelector('a-scene');
+        
+        window.addEventListener('load', () => {
+            if (window.DeviceOrientationEvent) {
+                gyroStatus.textContent = '• Gyroscope ready';
+                gyroStatus.classList.add('active');
+            } else {
+                gyroStatus.textContent = '• Desktop mode (no gyro)';
+            }
+        });
+
+        const aspect = 1;
+        const createCurtain = (w, h, x, y) => {
+            const el = document.createElement('a-plane');
+            el.setAttribute('color', 'black');
+            el.setAttribute('width', w);
+            el.setAttribute('height', h);
+            el.setAttribute('position', x + " " + y + " 0.01");
+            el.setAttribute('material', 'shader: flat; opacity: 0.95; transparent: true');
+            curtains.appendChild(el);
+        };
+        createCurtain(2, 1, 0, (aspect/2) + 0.5);
+        createCurtain(2, 1, 0, -(aspect/2) - 0.5);
+        createCurtain(1, 2, 0.5 + 0.5, 0);
+        createCurtain(1, 2, -0.5 - 0.5, 0);
+
+        const lerp = (start, end, factor) => start + (end - start) * factor;
+        
+        const BASE_SMOOTH = 0.25;
+        const ROTATION_SMOOTH = 0.3;
+        const SCALE_SMOOTH = 0.35;
+        
+        let isTracking = false;
+        let lastValidPosition = {x: 0, y: 0, z: 0};
+        let lastValidRotation = {x: 0, y: 0, z: 0};
+        let lastValidScale = {x: 1, y: 1, z: 1};
+        
+        const positionBuffer = [];
+        const BUFFER_SIZE = 3;
+
+        const tick = () => {
+            if (!isTracking) {
+                container.object3D.visible = false;
+                return;
+            }
+            
+            container.object3D.visible = true;
+            
+            const tPos = targetRef.object3D.position;
+            const tRot = targetRef.object3D.rotation;
+            const tScale = targetRef.object3D.scale;
+            
+            positionBuffer.push({x: tPos.x, y: tPos.y, z: tPos.z});
+            if (positionBuffer.length > BUFFER_SIZE) positionBuffer.shift();
+            
+            const avgPos = positionBuffer.reduce((acc, p) => ({
+                x: acc.x + p.x / positionBuffer.length,
+                y: acc.y + p.y / positionBuffer.length,
+                z: acc.z + p.z / positionBuffer.length
+            }), {x: 0, y: 0, z: 0});
+            
+            const cPos = container.object3D.position;
+            const cRot = container.object3D.rotation;
+            const cScale = container.object3D.scale;
+
+            cPos.x = lerp(cPos.x, avgPos.x, BASE_SMOOTH);
+            cPos.y = lerp(cPos.y, avgPos.y, BASE_SMOOTH);
+            cPos.z = lerp(cPos.z, avgPos.z, BASE_SMOOTH);
+            
+            cRot.x = lerp(cRot.x, tRot.x, ROTATION_SMOOTH);
+            cRot.y = lerp(cRot.y, tRot.y, ROTATION_SMOOTH);
+            cRot.z = lerp(cRot.z, tRot.z, ROTATION_SMOOTH);
+            
+            cScale.x = lerp(cScale.x, tScale.x, SCALE_SMOOTH);
+            cScale.y = lerp(cScale.y, tScale.y, SCALE_SMOOTH);
+            cScale.z = lerp(cScale.z, tScale.z, SCALE_SMOOTH);
+            
+            lastValidPosition = {x: cPos.x, y: cPos.y, z: cPos.z};
+            lastValidRotation = {x: cRot.x, y: cRot.y, z: cRot.z};
+            lastValidScale = {x: cScale.x, y: cScale.y, z: cScale.z};
+            
+            requestAnimationFrame(tick);
+        };
+
+        btn.onclick = async () => {
+            console.log('🚀 Initializing AR...');
+            gyroStatus.textContent = '• Requesting permissions...';
+            
+            let gyroEnabled = false;
+            if (typeof DeviceOrientationEvent !== 'undefined' && 
+                typeof DeviceOrientationEvent.requestPermission === 'function') {
+                try {
+                    const response = await DeviceOrientationEvent.requestPermission();
+                    if (response === 'granted') {
+                        gyroEnabled = true;
+                        console.log('✅ Gyro permission granted');
+                    }
+                } catch(e) { 
+                    console.log('⚠️ Gyro permission denied or not available'); 
+                }
+            } else if (window.DeviceOrientationEvent) {
+                gyroEnabled = true;
+            }
+            
+            if (typeof DeviceMotionEvent !== 'undefined' && 
+                typeof DeviceMotionEvent.requestPermission === 'function') {
+                try {
+                    await DeviceMotionEvent.requestPermission();
+                } catch(e) { 
+                    console.log('⚠️ Motion permission denied or not available'); 
+                }
+            }
+            
+            if (gyroEnabled) {
+                gyroStatus.textContent = '• Stabilization active';
+                gyroStatus.classList.add('active');
+            } else {
+                gyroStatus.textContent = '• Running without gyro';
+            }
+            
+            setTimeout(() => {
+                document.getElementById('overlay').style.display = 'none';
+            }, 1000);
+            
+            scene.emit('arReady');
+            
+            // Запуск анимационного цикла
+            requestAnimationFrame(tick);
+            
+            console.log('✅ AR initialized, waiting for target...');
+        };
+
+        targetRef.addEventListener("targetFound", () => {
+            console.log('🎯 Target found!');
+            const p = targetRef.object3D.position;
+            const r = targetRef.object3D.rotation;
+            const s = targetRef.object3D.scale;
+            
+            if (!isTracking) {
+                container.object3D.position.set(p.x, p.y, p.z);
+                container.object3D.rotation.set(r.x, r.y, r.z);
+                container.object3D.scale.set(s.x, s.y, s.z);
+                positionBuffer.length = 0;
+            }
+            
+            container.object3D.visible = true;
+            isTracking = true;
+            
+            // Принудительный запуск видео
+            vid.play().then(() => {
+                console.log('▶️ Video playing');
+            }).catch(err => {
+                console.error('Video play error:', err);
+                // Если автоплей заблокирован, пробуем с muted
+                vid.muted = true;
+                vid.play();
+            });
+            
+            requestAnimationFrame(tick);
+        });
+
+        targetRef.addEventListener("targetLost", () => {
+            console.log('❌ Target lost');
+            container.object3D.visible = false;
+            isTracking = false;
+            vid.pause();
+        });
+    </script>
+</body>
+</html>
